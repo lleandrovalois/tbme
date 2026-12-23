@@ -1,0 +1,17 @@
+{
+  "name": "Central de Solicitações e Automação — TBME",
+  "short_name": "Central TBME",
+  "description": "Sistema de controle, rastreabilidade e formalização de solicitações comerciais da TBME.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#1d4ed8",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
