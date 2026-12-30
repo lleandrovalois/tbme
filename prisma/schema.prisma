@@ -27,6 +27,7 @@ enum RequestStatus {
   AGUARDANDO_VENDEDOR
   FORMALIZADA_FABRICA
   AGUARDANDO_FABRICA
+  RETORNO_FABRICA
   CONCLUIDA
   CANCELADA
   RECUSADA_FABRICA
@@ -49,12 +50,33 @@ enum RequestEventType {
   EMAIL_ENVIADO
   ALERTA_DISPARADO
   COBRANCA_ENVIADA
+  RETORNO_FABRICA
 }
 
 enum EmailStatus {
   ENVIADO
   SIMULADO_DEV
   ERRO
+  RECEBIDO
+}
+
+enum EmailDirection {
+  OUTBOUND
+  INBOUND
+}
+
+enum InboundEmailStatus {
+  MATCHED
+  UNMATCHED
+  IGNORED
+}
+
+enum FactoryReplyDisposition {
+  APROVADO
+  APROVADO_COM_RESSALVA
+  PRECISA_AJUSTE
+  RECUSADO
+  INFORMATIVO
 }
 
 model User {
@@ -76,6 +98,7 @@ model User {
   notifications        Notification[]
   auditLogs            AuditLog[]
   passwordResetTokens  PasswordResetToken[]
+  inboundEmailsAssigned InboundEmail[]      @relation("InboundEmailAssigner")
 
   @@index([role, active])
 }
@@ -168,25 +191,32 @@ model Request {
   priority      RequestPriority @default(NORMAL)
   status        RequestStatus   @default(NOVA)
   origin        RequestOrigin   @default(PORTAL)
-  dueAt         DateTime
-  completedAt   DateTime?
-  canceledAt    DateTime?
-  cancelReason  String?
-  refusalReason String?
-  createdAt     DateTime        @default(now())
-  updatedAt     DateTime        @updatedAt
+  dueAt                 DateTime
+  lastFormalizedAt      DateTime?
+  lastFactoryReplyAt    DateTime?
+  hasUnreadFactoryReply Boolean         @default(false)
+  factoryReplyCount     Int             @default(0)
+  completedAt           DateTime?
+  canceledAt            DateTime?
+  cancelReason          String?
+  refusalReason         String?
+  createdAt             DateTime        @default(now())
+  updatedAt             DateTime        @updatedAt
 
-  type          RequestType    @relation(fields: [typeId], references: [id])
-  factory       Factory        @relation(fields: [factoryId], references: [id])
-  seller        User           @relation("RequestSeller", fields: [sellerId], references: [id])
-  createdBy     User           @relation("RequestCreator", fields: [createdById], references: [id])
-  assignee      User?          @relation("RequestAssignee", fields: [assigneeId], references: [id])
-  events        RequestEvent[]
-  attachments   Attachment[]
-  emailLogs     EmailLog[]
-  notifications Notification[]
+  type               RequestType         @relation(fields: [typeId], references: [id])
+  factory            Factory             @relation(fields: [factoryId], references: [id])
+  seller             User                @relation("RequestSeller", fields: [sellerId], references: [id])
+  createdBy          User                @relation("RequestCreator", fields: [createdById], references: [id])
+  assignee           User?               @relation("RequestAssignee", fields: [assigneeId], references: [id])
+  events             RequestEvent[]
+  attachments        Attachment[]
+  emailLogs          EmailLog[]
+  notifications      Notification[]
+  inboundEmails      InboundEmail[]
+  factoryReplyTokens FactoryReplyToken[]
 
   @@index([status, dueAt])
+  @@index([hasUnreadFactoryReply, status])
   @@index([assigneeId, status])
   @@index([sellerId, status])
   @@index([factoryId])
@@ -214,17 +244,18 @@ model RequestEvent {
 }
 
 model Attachment {
-  id           String   @id @default(cuid())
-  requestId    String
-  originalName String
-  mimeType     String
-  size         Int
-  storageKey   String   @unique
-  authorId     String
-  createdAt    DateTime @default(now())
+  id             String   @id @default(cuid())
+  requestId      String
+  originalName   String
+  mimeType       String
+  size           Int
+  storageKey     String   @unique
+  authorId       String?
+  externalSender String?
+  createdAt      DateTime @default(now())
 
   request Request @relation(fields: [requestId], references: [id])
-  author  User    @relation(fields: [authorId], references: [id])
+  author  User?   @relation(fields: [authorId], references: [id])
 
   @@index([requestId])
 }
@@ -240,20 +271,64 @@ model EmailTemplate {
 }
 
 model EmailLog {
-  id         String      @id @default(cuid())
-  requestId  String?
-  to         String
-  subject    String
-  body       String
-  status     EmailStatus
-  providerId String?
-  error      String?
-  createdAt  DateTime    @default(now())
+  id          String         @id @default(cuid())
+  requestId   String?
+  direction   EmailDirection @default(OUTBOUND)
+  fromAddress String?
+  to          String
+  replyTo     String?
+  inReplyTo   String?
+  subject     String
+  body        String
+  status      EmailStatus
+  providerId  String?
+  error       String?
+  createdAt   DateTime       @default(now())
 
   request Request? @relation(fields: [requestId], references: [id])
 
   @@index([requestId])
+  @@index([providerId])
   @@index([createdAt])
+}
+
+model InboundEmail {
+  id              String                   @id @default(cuid())
+  messageId       String                   @unique
+  fromAddress     String
+  fromName        String?
+  toAddress       String
+  subject         String
+  bodyText        String
+  inReplyTo       String?
+  matchedBy       String?
+  status          InboundEmailStatus       @default(UNMATCHED)
+  disposition     FactoryReplyDisposition?
+  attachmentsMeta Json?
+  requestId       String?
+  assignedById    String?
+  receivedAt      DateTime                 @default(now())
+  processedAt     DateTime?
+
+  request    Request? @relation(fields: [requestId], references: [id])
+  assignedBy User?    @relation("InboundEmailAssigner", fields: [assignedById], references: [id])
+
+  @@index([status, receivedAt])
+  @@index([requestId])
+}
+
+model FactoryReplyToken {
+  id           String    @id @default(cuid())
+  requestId    String
+  tokenHash    String    @unique
+  factoryEmail String
+  expiresAt    DateTime
+  usedAt       DateTime?
+  createdAt    DateTime  @default(now())
+
+  request Request @relation(fields: [requestId], references: [id], onDelete: Cascade)
+
+  @@index([requestId])
 }
 
 model Notification {

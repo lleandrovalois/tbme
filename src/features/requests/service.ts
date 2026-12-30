@@ -311,6 +311,12 @@ export async function listRequests(user: SessionUser, query: ListRequestsQuery) 
       case "aguardando_fabrica":
         where.status = { in: [RequestStatus.FORMALIZADA_FABRICA, RequestStatus.AGUARDANDO_FABRICA] };
         break;
+      case "retorno_fabrica":
+        where.OR = [
+          { status: RequestStatus.RETORNO_FABRICA },
+          { hasUnreadFactoryReply: true, status: { in: OPEN_STATUSES } },
+        ];
+        break;
       case "aguardando_vendedor":
         where.status = RequestStatus.AGUARDANDO_VENDEDOR;
         break;
@@ -320,12 +326,18 @@ export async function listRequests(user: SessionUser, query: ListRequestsQuery) 
   }
 
   if (query.q && query.q.length > 0) {
-    where.OR = [
+    const searchOr: Prisma.RequestWhereInput[] = [
       { protocol: { contains: query.q, mode: "insensitive" } },
       { clientName: { contains: query.q, mode: "insensitive" } },
       { orderNumber: { contains: query.q, mode: "insensitive" } },
       { title: { contains: query.q, mode: "insensitive" } },
     ];
+    if (where.OR) {
+      where.AND = [{ OR: where.OR }, { OR: searchOr }];
+      delete where.OR;
+    } else {
+      where.OR = searchOr;
+    }
   }
 
   const orderBy: Prisma.RequestOrderByWithRelationInput =
@@ -429,13 +441,20 @@ export async function transitionRequestStatus(
     status: input.status,
   };
 
+  if (existing.status === RequestStatus.RETORNO_FABRICA && input.status !== RequestStatus.RETORNO_FABRICA) {
+    updateData.hasUnreadFactoryReply = false;
+  }
+
   if (input.status === RequestStatus.CONCLUIDA) {
     updateData.completedAt = now;
+    updateData.hasUnreadFactoryReply = false;
   } else if (input.status === RequestStatus.CANCELADA) {
     updateData.canceledAt = now;
     updateData.cancelReason = input.cancelReason;
+    updateData.hasUnreadFactoryReply = false;
   } else if (input.status === RequestStatus.RECUSADA_FABRICA) {
     updateData.refusalReason = input.refusalReason;
+    updateData.hasUnreadFactoryReply = false;
   }
 
   const updated = await db.$transaction(async (tx) => {

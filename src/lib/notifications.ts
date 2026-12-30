@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { db } from "./db";
 import { sendTransactionalEmail } from "./email";
 
@@ -38,18 +39,29 @@ export async function dispatchNotification(
       }
     }
 
-    const notif = await db.notification.create({
-      data: {
-        userId: input.userId,
-        requestId: input.requestId ?? null,
-        type: input.type,
-        title: input.title,
-        message: input.message,
-        dedupeKey: input.dedupeKey,
-      },
-    });
-    notificationId = notif.id;
-    created = true;
+    try {
+      const notif = await db.notification.create({
+        data: {
+          userId: input.userId,
+          requestId: input.requestId ?? null,
+          type: input.type,
+          title: input.title,
+          message: input.message,
+          dedupeKey: input.dedupeKey,
+        },
+      });
+      notificationId = notif.id;
+      created = true;
+    } catch (err) {
+      if (
+        input.dedupeKey &&
+        err instanceof Prisma.PrismaClientKnownRequestError &&
+        err.code === "P2002"
+      ) {
+        return { created: false };
+      }
+      throw err;
+    }
   }
 
   if (channels.includes("EMAIL")) {

@@ -1,4 +1,9 @@
-import { RequestOrigin, RequestPriority, RequestStatus } from "@prisma/client";
+import {
+  FactoryReplyDisposition,
+  RequestOrigin,
+  RequestPriority,
+  RequestStatus,
+} from "@prisma/client";
 import { z } from "zod";
 
 export const createRequestSchema = z.object({
@@ -75,6 +80,7 @@ export const listRequestsQuerySchema = z.object({
       "vencidas",
       "vencendo_hoje",
       "aguardando_fabrica",
+      "retorno_fabrica",
       "aguardando_vendedor",
     ])
     .optional(),
@@ -83,3 +89,12 @@ export const listRequestsQuerySchema = z.object({
 });
 
 export type ListRequestsQuery = z.infer<typeof listRequestsQuerySchema>;
+
+export const manualFactoryReplySchema = z.object({
+  sender: z.string().trim().min(2, "Informe quem respondeu na fábrica").max(160),
+  channel: z.enum(["EMAIL_EXTERNO", "TELEFONE", "WHATSAPP", "PORTAL_FABRICA"]).default("EMAIL_EXTERNO"),
+  disposition: z.nativeEnum(FactoryReplyDisposition).default(FactoryReplyDisposition.INFORMATIVO),
+  message: z.string().trim().min(3, "Descreva o retorno recebido da fábrica").max(5000),
+});
+
+export type ManualFactoryReplyInput = z.infer<typeof manualFactoryReplySchema>;

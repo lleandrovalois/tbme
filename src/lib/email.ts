@@ -1,5 +1,6 @@
+import crypto from "crypto";
 import nodemailer from "nodemailer";
-import { EmailStatus } from "@prisma/client";
+import { EmailDirection, EmailStatus } from "@prisma/client";
 import { db } from "./db";
 
 export interface EmailAttachmentPayload {
@@ -13,6 +14,10 @@ export interface SendEmailInput {
   subject: string;
   body: string;
   requestId?: string | null;
+  replyTo?: string | null;
+  messageId?: string | null;
+  inReplyTo?: string | null;
+  headers?: Record<string, string>;
   attachments?: EmailAttachmentPayload[];
 }
 
@@ -26,11 +31,26 @@ export interface EmailProvider {
   send(input: SendEmailInput): Promise<EmailProviderResult>;
 }
 
+export function getInboundEmailDomain(): string {
+  return (process.env.EMAIL_INBOUND_DOMAIN || "central.tbme.local").trim().toLowerCase();
+}
+
+export function buildInboundReplyAddress(protocol: string): string {
+  const cleanProtocol = protocol.trim().toUpperCase();
+  return `respostas+${cleanProtocol}@${getInboundEmailDomain()}`;
+}
+
+export function buildOutboundMessageId(protocol: string): string {
+  const slug = protocol.trim().toLowerCase().replace(/[^a-z0-9-]/g, "");
+  const suffix = crypto.randomBytes(4).toString("hex");
+  return `<tbme-${slug}-${Date.now()}-${suffix}@${getInboundEmailDomain()}>`;
+}
+
 class DevEmailProvider implements EmailProvider {
-  async send(): Promise<EmailProviderResult> {
+  async send(input: SendEmailInput): Promise<EmailProviderResult> {
     return {
       status: EmailStatus.SIMULADO_DEV,
-      providerId: `dev-${Date.now()}`,
+      providerId: input.messageId || `dev-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`,
     };
   }
 }
@@ -53,6 +73,10 @@ class SmtpEmailProvider implements EmailProvider {
       const info = await transporter.sendMail({
         from: process.env.EMAIL_FROM || "Central TBME <noreply@tbme.local>",
         to: input.to,
+        replyTo: input.replyTo || undefined,
+        messageId: input.messageId || undefined,
+        inReplyTo: input.inReplyTo || undefined,
+        headers: input.headers,
         subject: input.subject,
         text: input.body,
         attachments: input.attachments?.map((a) => ({
@@ -64,7 +88,7 @@ class SmtpEmailProvider implements EmailProvider {
 
       return {
         status: EmailStatus.ENVIADO,
-        providerId: info.messageId,
+        providerId: info.messageId || input.messageId || undefined,
       };
     } catch (err) {
       return {
@@ -83,6 +107,10 @@ class ResendEmailProvider implements EmailProvider {
         throw new Error("RESEND_API_KEY não configurada");
       }
 
+      const headers: Record<string, string> = { ...(input.headers ?? {}) };
+      if (input.messageId) headers["Message-ID"] = input.messageId;
+      if (input.inReplyTo) headers["In-Reply-To"] = input.inReplyTo;
+
       const res = await fetch("https://api.resend.com/emails", {
         method: "POST",
         headers: {
@@ -92,6 +120,8 @@ class ResendEmailProvider implements EmailProvider {
         body: JSON.stringify({
           from: process.env.EMAIL_FROM || "Central TBME <noreply@tbme.local>",
           to: [input.to],
+          reply_to: input.replyTo || undefined,
+          headers: Object.keys(headers).length > 0 ? headers : undefined,
           subject: input.subject,
           text: input.body,
           attachments: input.attachments?.map((a) => ({
@@ -111,7 +141,7 @@ class ResendEmailProvider implements EmailProvider {
 
       return {
         status: EmailStatus.ENVIADO,
-        providerId: data.id,
+        providerId: input.messageId || data.id,
       };
     } catch (err) {
       return {
@@ -131,16 +161,21 @@ function resolveEmailProvider(): EmailProvider {
 
 export async function sendTransactionalEmail(input: SendEmailInput) {
   const provider = resolveEmailProvider();
+  const fromAddress = process.env.EMAIL_FROM || "Central TBME <noreply@tbme.local>";
   const result = await provider.send(input);
 
   const log = await db.emailLog.create({
     data: {
       requestId: input.requestId ?? null,
+      direction: EmailDirection.OUTBOUND,
+      fromAddress,
       to: input.to,
+      replyTo: input.replyTo ?? null,
+      inReplyTo: input.inReplyTo ?? null,
       subject: input.subject,
       body: input.body,
       status: result.status,
-      providerId: result.providerId ?? null,
+      providerId: result.providerId ?? input.messageId ?? null,
       error: result.error ?? null,
     },
   });

@@ -52,6 +52,7 @@ export default async function SolicitacoesPage({
           ...item,
           dueAt: item.dueAt.toISOString(),
           createdAt: item.createdAt.toISOString(),
+          lastFactoryReplyAt: item.lastFactoryReplyAt?.toISOString() ?? null,
         })),
       }}
       factories={factories}

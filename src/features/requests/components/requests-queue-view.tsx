@@ -48,6 +48,8 @@ interface QueueItem {
   priority: RequestPriority;
   dueAt: string;
   createdAt: string;
+  hasUnreadFactoryReply: boolean;
+  lastFactoryReplyAt: string | null;
   factory: { id: string; name: string };
   type: { id: string; name: string };
   seller: { id: string; name: string };
@@ -126,6 +128,7 @@ export function RequestsQueueView({
         { key: "sem_responsavel", label: "Sem responsável" },
         { key: "vencidas", label: "Vencidas" },
         { key: "vencendo_hoje", label: "Vencendo hoje" },
+        { key: "retorno_fabrica", label: "Retorno da fábrica" },
         { key: "aguardando_fabrica", label: "Aguardando fábrica" },
         { key: "aguardando_vendedor", label: "Aguardando vendedor" },
       ];
@@ -317,9 +320,14 @@ export function RequestsQueueView({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-xs font-bold text-primary">{item.protocol}</span>
-                  <Badge variant={STATUS_BADGE_VARIANT[item.status]}>
-                    {sellerView ? SELLER_STATUS_LABELS[item.status] : STATUS_LABELS[item.status]}
-                  </Badge>
+                  <div className="flex items-center gap-1.5">
+                    {!sellerView && item.hasUnreadFactoryReply && (
+                      <Badge variant="teal">Novo retorno</Badge>
+                    )}
+                    <Badge variant={STATUS_BADGE_VARIANT[item.status]}>
+                      {sellerView ? SELLER_STATUS_LABELS[item.status] : STATUS_LABELS[item.status]}
+                    </Badge>
+                  </div>
                 </div>
                 <div>
                   <p className="font-semibold text-slate-900 text-sm">{item.title}</p>
@@ -396,11 +404,19 @@ export function RequestsQueueView({
                       </TableCell>
                     )}
                     <TableCell className="whitespace-nowrap">
-                      <Badge variant={STATUS_BADGE_VARIANT[item.status]}>
-                        {sellerView
-                          ? SELLER_STATUS_LABELS[item.status]
-                          : STATUS_LABELS[item.status]}
-                      </Badge>
+                      <div className="flex flex-col items-start gap-1">
+                        <Badge variant={STATUS_BADGE_VARIANT[item.status]}>
+                          {sellerView
+                            ? SELLER_STATUS_LABELS[item.status]
+                            : STATUS_LABELS[item.status]}
+                        </Badge>
+                        {!sellerView && item.hasUnreadFactoryReply && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-700">
+                            <span className="h-1.5 w-1.5 rounded-full bg-teal-600" />
+                            Retorno não conferido
+                          </span>
+                        )}
+                      </div>
                     </TableCell>
                     <TableCell className="whitespace-nowrap">
                       <Badge variant={PRIORITY_BADGE_VARIANT[item.priority]}>

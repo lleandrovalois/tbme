@@ -1,4 +1,4 @@
-import { RequestStatus } from "@prisma/client";
+import { InboundEmailStatus, RequestStatus } from "@prisma/client";
 import { db } from "@/lib/db";
 import { OPEN_STATUSES, STATUS_LABELS } from "@/features/requests/state-machine";
 
@@ -15,14 +15,18 @@ export async function getDashboardData(now = new Date()) {
     overdueCount,
     dueTodayCount,
     awaitingFactoryCount,
+    pendingFactoryRepliesCount,
+    unmatchedInboundCount,
     awaitingSellerCount,
     completedThisMonth,
     completedWithTimes,
+    factoryResponseSamples,
     byStatusRaw,
     byFactoryRaw,
     bySellerRaw,
     recentRequests,
     oldestOverdue,
+    pendingFactoryReplies,
   ] = await Promise.all([
     db.request.count({ where: { status: { in: OPEN_STATUSES } } }),
     db.request.count({ where: { status: { in: OPEN_STATUSES }, dueAt: { lt: now } } }),
@@ -34,6 +38,15 @@ export async function getDashboardData(now = new Date()) {
         status: { in: [RequestStatus.FORMALIZADA_FABRICA, RequestStatus.AGUARDANDO_FABRICA] },
       },
     }),
+    db.request.count({
+      where: {
+        OR: [
+          { status: RequestStatus.RETORNO_FABRICA },
+          { hasUnreadFactoryReply: true, status: { in: OPEN_STATUSES } },
+        ],
+      },
+    }),
+    db.inboundEmail.count({ where: { status: InboundEmailStatus.UNMATCHED } }),
     db.request.count({ where: { status: RequestStatus.AGUARDANDO_VENDEDOR } }),
     db.request.count({
       where: { status: RequestStatus.CONCLUIDA, completedAt: { gte: startOfMonth } },
@@ -41,6 +54,17 @@ export async function getDashboardData(now = new Date()) {
     db.request.findMany({
       where: { status: RequestStatus.CONCLUIDA, completedAt: { not: null } },
       select: { createdAt: true, completedAt: true },
+    }),
+    db.request.findMany({
+      where: {
+        lastFormalizedAt: { not: null },
+        lastFactoryReplyAt: { not: null },
+      },
+      select: {
+        factoryId: true,
+        lastFormalizedAt: true,
+        lastFactoryReplyAt: true,
+      },
     }),
     db.request.groupBy({
       by: ["status"],
@@ -68,6 +92,21 @@ export async function getDashboardData(now = new Date()) {
         assignee: { select: { name: true } },
       },
     }),
+    db.request.findMany({
+      where: {
+        OR: [
+          { status: RequestStatus.RETORNO_FABRICA },
+          { hasUnreadFactoryReply: true, status: { in: OPEN_STATUSES } },
+        ],
+      },
+      orderBy: { lastFactoryReplyAt: "desc" },
+      take: 10,
+      include: {
+        factory: { select: { name: true } },
+        seller: { select: { name: true } },
+        assignee: { select: { name: true } },
+      },
+    }),
   ]);
 
   // Tempo médio de conclusão em horas
@@ -81,12 +120,48 @@ export async function getDashboardData(now = new Date()) {
   }
 
   // Nomes de fábricas e vendedores
-  const [factories, sellers] = await Promise.all([
+  const [factories, sellers, awaitingByFactoryRaw] = await Promise.all([
     db.factory.findMany({ select: { id: true, name: true } }),
     db.user.findMany({ select: { id: true, name: true } }),
+    db.request.groupBy({
+      by: ["factoryId"],
+      where: {
+        status: { in: [RequestStatus.FORMALIZADA_FABRICA, RequestStatus.AGUARDANDO_FABRICA] },
+      },
+      _count: { _all: true },
+    }),
   ]);
   const factoryMap = new Map(factories.map((f) => [f.id, f.name]));
   const sellerMap = new Map(sellers.map((s) => [s.id, s.name]));
+  const awaitingMap = new Map(awaitingByFactoryRaw.map((r) => [r.factoryId, r._count._all]));
+
+  // Tempo médio de resposta por fábrica
+  const factoryRespAgg = new Map<string, { sumHours: number; count: number }>();
+  for (const sample of factoryResponseSamples) {
+    if (!sample.lastFormalizedAt || !sample.lastFactoryReplyAt) continue;
+    const diffHours =
+      (sample.lastFactoryReplyAt.getTime() - sample.lastFormalizedAt.getTime()) / 3600000;
+    if (diffHours < 0) continue;
+    const cur = factoryRespAgg.get(sample.factoryId) ?? { sumHours: 0, count: 0 };
+    cur.sumHours += diffHours;
+    cur.count += 1;
+    factoryRespAgg.set(sample.factoryId, cur);
+  }
+
+  const factoryResponseMetrics = factories
+    .map((f) => {
+      const agg = factoryRespAgg.get(f.id);
+      const avgResponseHours =
+        agg && agg.count > 0 ? Math.round((agg.sumHours / agg.count) * 10) / 10 : 0;
+      return {
+        factoryId: f.id,
+        name: f.name,
+        avgResponseHours,
+        repliesCount: agg?.count ?? 0,
+        awaitingNow: awaitingMap.get(f.id) ?? 0,
+      };
+    })
+    .sort((a, b) => b.avgResponseHours - a.avgResponseHours);
 
   const byStatus = byStatusRaw.map((row) => ({
     status: row.status,
@@ -129,6 +204,8 @@ export async function getDashboardData(now = new Date()) {
       overdueCount,
       dueTodayCount,
       awaitingFactoryCount,
+      pendingFactoryRepliesCount,
+      unmatchedInboundCount,
       awaitingSellerCount,
       completedThisMonth,
       avgCompletionHours,
@@ -138,7 +215,19 @@ export async function getDashboardData(now = new Date()) {
       byFactory,
       bySeller,
       weekly: weeklyBuckets,
+      factoryResponseMetrics,
     },
+    pendingFactoryReplies: pendingFactoryReplies.map((r) => ({
+      id: r.id,
+      protocol: r.protocol,
+      title: r.title,
+      clientName: r.clientName,
+      status: r.status,
+      lastFactoryReplyAt: r.lastFactoryReplyAt?.toISOString() ?? null,
+      factoryName: r.factory.name,
+      sellerName: r.seller.name,
+      assigneeName: r.assignee?.name ?? "Sem responsável",
+    })),
     oldestOverdue: oldestOverdue.map((r) => ({
       id: r.id,
       protocol: r.protocol,

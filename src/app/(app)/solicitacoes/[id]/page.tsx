@@ -52,6 +52,8 @@ export default async function SolicitacaoDetailPage({
       request={{
         ...detail,
         dueAt: detail.dueAt.toISOString(),
+        lastFormalizedAt: detail.lastFormalizedAt?.toISOString() ?? null,
+        lastFactoryReplyAt: detail.lastFactoryReplyAt?.toISOString() ?? null,
         createdAt: detail.createdAt.toISOString(),
         updatedAt: detail.updatedAt.toISOString(),
         completedAt: detail.completedAt?.toISOString() ?? null,

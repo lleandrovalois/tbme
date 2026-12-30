@@ -6,6 +6,9 @@ import {
   RequestOrigin,
   RequestEventType,
   EmailStatus,
+  EmailDirection,
+  InboundEmailStatus,
+  FactoryReplyDisposition,
 } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import fs from "fs/promises";
@@ -273,6 +276,11 @@ async function main() {
       value: "1825",
       description: "Prazo de retenção de evidências em dias (LGPD — padrão 5 anos)",
     },
+    {
+      key: "factory_silence_hours",
+      value: "24",
+      description: "Horas sem retorno da fábrica (em Aguardando fábrica) para alertar o administrativo",
+    },
   ];
 
   for (const s of settings) {
@@ -346,8 +354,9 @@ async function main() {
     RequestStatus.FORMALIZADA_FABRICA,
     RequestStatus.AGUARDANDO_FABRICA,
     RequestStatus.AGUARDANDO_FABRICA,
-    RequestStatus.AGUARDANDO_FABRICA,
-    RequestStatus.EM_TRIAGEM,
+    RequestStatus.RETORNO_FABRICA,
+    RequestStatus.RETORNO_FABRICA,
+    RequestStatus.RETORNO_FABRICA,
     RequestStatus.NOVA,
     // Concluídas (12)
     RequestStatus.CONCLUIDA,
@@ -418,9 +427,34 @@ async function main() {
       dueAt = new Date(createdAt.getTime() + reqType.defaultSlaHours * 3600 * 1000);
     }
 
+    const wasFormalized =
+      status === RequestStatus.FORMALIZADA_FABRICA ||
+      status === RequestStatus.AGUARDANDO_FABRICA ||
+      status === RequestStatus.RETORNO_FABRICA ||
+      status === RequestStatus.CONCLUIDA ||
+      status === RequestStatus.RECUSADA_FABRICA;
+
+    const lastFormalizedAt = wasFormalized
+      ? new Date(createdAt.getTime() + 2.5 * 3600 * 1000)
+      : null;
+
+    const hasFactoryReply =
+      status === RequestStatus.RETORNO_FABRICA ||
+      status === RequestStatus.CONCLUIDA ||
+      status === RequestStatus.RECUSADA_FABRICA;
+
+    // Tempo de resposta simulado variando por fábrica para enriquecer o gráfico gerencial
+    const factoryLatencyBase = [4, 14, 7, 19][i % 4]!;
+    const lastFactoryReplyAt =
+      hasFactoryReply && lastFormalizedAt
+        ? new Date(lastFormalizedAt.getTime() + (factoryLatencyBase + (i % 5)) * 3600 * 1000)
+        : null;
+
     const completedAt =
       status === RequestStatus.CONCLUIDA
-        ? new Date(createdAt.getTime() + (8 + (i % 20)) * 3600 * 1000)
+        ? new Date(
+            (lastFactoryReplyAt?.getTime() ?? createdAt.getTime()) + (2 + (i % 4)) * 3600 * 1000
+          )
         : null;
     const canceledAt =
       status === RequestStatus.CANCELADA
@@ -443,6 +477,10 @@ async function main() {
         status,
         origin: i % 7 === 0 ? RequestOrigin.ADMINISTRATIVO : RequestOrigin.PORTAL,
         dueAt,
+        lastFormalizedAt,
+        lastFactoryReplyAt,
+        hasUnreadFactoryReply: status === RequestStatus.RETORNO_FABRICA,
+        factoryReplyCount: hasFactoryReply ? 1 : 0,
         completedAt,
         canceledAt,
         cancelReason:
@@ -516,23 +554,84 @@ async function main() {
       });
     }
 
-    // EmailLog de formalização para solicitações já formalizadas/aguardando fábrica/concluídas
-    if (
-      status === RequestStatus.FORMALIZADA_FABRICA ||
-      status === RequestStatus.AGUARDANDO_FABRICA ||
-      status === RequestStatus.CONCLUIDA
-    ) {
+    // EmailLog de formalização para solicitações já formalizadas/aguardando fábrica/retorno/concluídas
+    if (wasFormalized && lastFormalizedAt) {
+      const outboundMsgId = `<tbme-${protocol.toLowerCase()}-seed@central.tbme.local>`;
       await prisma.emailLog.create({
         data: {
           requestId: request.id,
+          direction: EmailDirection.OUTBOUND,
+          fromAddress: "Central TBME <noreply@tbme.local>",
           to: factory.formalizationEmail,
+          replyTo: `respostas+${protocol}@central.tbme.local`,
           subject: `[TBME] ${protocol} — ${reqType.name} | Cliente ${clientName}`,
           body: `Formalização da solicitação ${protocol} referente ao pedido PED-${year}-${4100 + seq} (${clientName}).`,
           status: EmailStatus.SIMULADO_DEV,
-          providerId: `seed-email-${seq}`,
-          createdAt: new Date(createdAt.getTime() + 2.5 * 3600 * 1000),
+          providerId: outboundMsgId,
+          createdAt: lastFormalizedAt,
         },
       });
+
+      if (status === RequestStatus.RETORNO_FABRICA && lastFactoryReplyAt) {
+        const replyMsgId = `<factory-reply-${seq}@fabrica-demo.local>`;
+        const replyText =
+          seq % 2 === 0
+            ? `Olá equipe TBME, confirmamos o ajuste solicitado no pedido PED-${year}-${4100 + seq} (${clientName}). Nova previsão de faturamento liberada para próxima terça-feira.`
+            : `Prezado administrativo, validamos o pedido PED-${year}-${4100 + seq} (${clientName}). Podemos atender parcialmente a grade solicitada — favor confirmar com o vendedor se segue com 80% no tamanho M.`;
+
+        await prisma.emailLog.create({
+          data: {
+            requestId: request.id,
+            direction: EmailDirection.INBOUND,
+            fromAddress: factory.formalizationEmail,
+            to: `respostas+${protocol}@central.tbme.local`,
+            inReplyTo: outboundMsgId,
+            subject: `Re: [TBME] ${protocol} — ${reqType.name} | Cliente ${clientName}`,
+            body: replyText,
+            status: EmailStatus.RECEBIDO,
+            providerId: replyMsgId,
+            createdAt: lastFactoryReplyAt,
+          },
+        });
+
+        await prisma.inboundEmail.create({
+          data: {
+            messageId: replyMsgId,
+            fromAddress: factory.formalizationEmail,
+            fromName: factory.name,
+            toAddress: `respostas+${protocol}@central.tbme.local`,
+            subject: `Re: [TBME] ${protocol} — ${reqType.name} | Cliente ${clientName}`,
+            bodyText: replyText,
+            inReplyTo: outboundMsgId,
+            matchedBy: "REPLY_TO_TOKEN",
+            status: InboundEmailStatus.MATCHED,
+            disposition:
+              seq % 2 === 0
+                ? FactoryReplyDisposition.APROVADO
+                : FactoryReplyDisposition.APROVADO_COM_RESSALVA,
+            requestId: request.id,
+            receivedAt: lastFactoryReplyAt,
+            processedAt: lastFactoryReplyAt,
+          },
+        });
+
+        await prisma.requestEvent.create({
+          data: {
+            requestId: request.id,
+            authorId: null,
+            type: RequestEventType.RETORNO_FABRICA,
+            afterData: {
+              fromAddress: factory.formalizationEmail,
+              matchedBy: "REPLY_TO_TOKEN",
+              disposition:
+                seq % 2 === 0 ? "APROVADO" : "APROVADO_COM_RESSALVA",
+            },
+            comment: `Retorno recebido de ${factory.formalizationEmail}:\n${replyText}`,
+            isInternal: false,
+            createdAt: lastFactoryReplyAt,
+          },
+        });
+      }
     }
 
     // Anexo de exemplo nas 5 primeiras solicitações
@@ -558,6 +657,35 @@ async function main() {
       });
     }
   }
+
+  // E-mails recebidos sem protocolo identificado (para demonstrar triagem manual)
+  await prisma.inboundEmail.createMany({
+    data: [
+      {
+        messageId: `<unmatched-malwee-01@fabrica-demo.local>`,
+        fromAddress: "pedidos.malwee@fabrica-demo.local",
+        fromName: "Atendimento Comercial Malwee",
+        toAddress: "respostas@central.tbme.local",
+        subject: "Retorno sobre alteração de grade — Lojas Primavera",
+        bodyText:
+          "Bom dia pessoal da TBME! Referente ao pedido da Lojas Primavera que vocês mandaram ontem, conseguimos segurar o faturamento até amanhã às 14h para ajustar os tamanhos P e M. Aguardamos confirmação final.",
+        status: InboundEmailStatus.UNMATCHED,
+        receivedAt: new Date(now.getTime() - 45 * 60 * 1000),
+      },
+      {
+        messageId: `<unmatched-teka-02@fabrica-demo.local>`,
+        fromAddress: "comercial.teka@fabrica-demo.local",
+        fromName: "Mesa de Pedidos Teka",
+        toAddress: "respostas@central.tbme.local",
+        subject: "Posição de entrega — Casa & Conforto Enxovais",
+        bodyText:
+          "Olá! A transportadora confirmou coleta do pedido da Casa & Conforto para quinta-feira pela manhã. Caso precisem alterar o endereço de entrega, avisar ainda hoje.",
+        status: InboundEmailStatus.UNMATCHED,
+        receivedAt: new Date(now.getTime() - 120 * 60 * 1000),
+      },
+    ],
+    skipDuplicates: true,
+  });
 
   // Atualiza sequência anual de protocolo
   await prisma.protocolSequence.upsert({

@@ -1,4 +1,9 @@
-import { RequestEventType, RequestPriority, RequestStatus } from "@prisma/client";
+import {
+  FactoryReplyDisposition,
+  RequestEventType,
+  RequestPriority,
+  RequestStatus,
+} from "@prisma/client";
 
 export const ALLOWED_TRANSITIONS: Record<RequestStatus, RequestStatus[]> = {
   NOVA: [RequestStatus.EM_TRIAGEM, RequestStatus.CANCELADA],
@@ -14,12 +19,22 @@ export const ALLOWED_TRANSITIONS: Record<RequestStatus, RequestStatus[]> = {
   ],
   FORMALIZADA_FABRICA: [
     RequestStatus.AGUARDANDO_FABRICA,
+    RequestStatus.RETORNO_FABRICA,
     RequestStatus.CONCLUIDA,
     RequestStatus.RECUSADA_FABRICA,
     RequestStatus.CANCELADA,
   ],
   AGUARDANDO_FABRICA: [
+    RequestStatus.RETORNO_FABRICA,
     RequestStatus.EM_TRIAGEM,
+    RequestStatus.CONCLUIDA,
+    RequestStatus.RECUSADA_FABRICA,
+    RequestStatus.CANCELADA,
+  ],
+  RETORNO_FABRICA: [
+    RequestStatus.EM_TRIAGEM,
+    RequestStatus.AGUARDANDO_VENDEDOR,
+    RequestStatus.AGUARDANDO_FABRICA,
     RequestStatus.CONCLUIDA,
     RequestStatus.RECUSADA_FABRICA,
     RequestStatus.CANCELADA,
@@ -41,6 +56,7 @@ export const OPEN_STATUSES: RequestStatus[] = [
   RequestStatus.AGUARDANDO_VENDEDOR,
   RequestStatus.FORMALIZADA_FABRICA,
   RequestStatus.AGUARDANDO_FABRICA,
+  RequestStatus.RETORNO_FABRICA,
 ];
 
 export function canTransitionStatus(from: RequestStatus, to: RequestStatus): boolean {
@@ -57,6 +73,7 @@ export const STATUS_LABELS: Record<RequestStatus, string> = {
   AGUARDANDO_VENDEDOR: "Aguardando vendedor",
   FORMALIZADA_FABRICA: "Formalizada à fábrica",
   AGUARDANDO_FABRICA: "Aguardando fábrica",
+  RETORNO_FABRICA: "Retorno da fábrica",
   CONCLUIDA: "Concluída",
   CANCELADA: "Cancelada",
   RECUSADA_FABRICA: "Recusada pela fábrica",
@@ -68,6 +85,7 @@ export const SELLER_STATUS_LABELS: Record<RequestStatus, string> = {
   AGUARDANDO_VENDEDOR: "Precisa da sua resposta",
   FORMALIZADA_FABRICA: "Enviada para a fábrica",
   AGUARDANDO_FABRICA: "Aguardando resposta da fábrica",
+  RETORNO_FABRICA: "Fábrica respondeu (em conferência)",
   CONCLUIDA: "Concluída",
   CANCELADA: "Cancelada",
   RECUSADA_FABRICA: "Não aprovada pela fábrica",
@@ -75,13 +93,14 @@ export const SELLER_STATUS_LABELS: Record<RequestStatus, string> = {
 
 export const STATUS_BADGE_VARIANT: Record<
   RequestStatus,
-  "info" | "warning" | "purple" | "success" | "danger" | "neutral"
+  "info" | "warning" | "purple" | "success" | "danger" | "neutral" | "teal"
 > = {
   NOVA: "info",
   EM_TRIAGEM: "purple",
   AGUARDANDO_VENDEDOR: "warning",
   FORMALIZADA_FABRICA: "info",
   AGUARDANDO_FABRICA: "warning",
+  RETORNO_FABRICA: "teal",
   CONCLUIDA: "success",
   CANCELADA: "neutral",
   RECUSADA_FABRICA: "danger",
@@ -114,4 +133,13 @@ export const EVENT_TYPE_LABELS: Record<RequestEventType, string> = {
   EMAIL_ENVIADO: "E-mail enviado",
   ALERTA_DISPARADO: "Alerta de SLA",
   COBRANCA_ENVIADA: "Cobrança enviada",
+  RETORNO_FABRICA: "Retorno da fábrica",
+};
+
+export const DISPOSITION_LABELS: Record<FactoryReplyDisposition, string> = {
+  APROVADO: "Aprovado pela fábrica",
+  APROVADO_COM_RESSALVA: "Aprovado com ressalva",
+  PRECISA_AJUSTE: "Precisa de ajuste / informação",
+  RECUSADO: "Recusado pela fábrica",
+  INFORMATIVO: "Atualização informativa",
 };

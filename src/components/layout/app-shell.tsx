@@ -11,23 +11,37 @@ import {
   KeyRound,
   LayoutDashboard,
   LogOut,
+  MailCheck,
   Menu,
   PlusCircle,
   Settings,
   ShieldCheck,
   X,
 } from "lucide-react";
-import { SessionUser, ROLE_LABELS, canCreateRequest, canManageSettings, canViewDashboardAndReports } from "@/lib/rbac";
+import {
+  SessionUser,
+  ROLE_LABELS,
+  canCreateRequest,
+  canManageSettings,
+  canOperateRequest,
+  canViewDashboardAndReports,
+} from "@/lib/rbac";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 
 interface AppShellProps {
   user: SessionUser;
   initialUnreadCount: number;
+  pendingFactoryReturnsCount?: number;
   children: React.ReactNode;
 }
 
-export function AppShell({ user, initialUnreadCount, children }: AppShellProps) {
+export function AppShell({
+  user,
+  initialUnreadCount,
+  pendingFactoryReturnsCount = 0,
+  children,
+}: AppShellProps) {
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -40,6 +54,16 @@ export function AppShell({ user, initialUnreadCount, children }: AppShellProps) 
       label: user.role === "VENDEDOR" ? "Minhas Solicitações" : "Fila de Solicitações",
       icon: ClipboardList,
     },
+    ...(canOperateRequest(user.role)
+      ? [
+          {
+            href: "/retornos",
+            label: "Retornos das Fábricas",
+            icon: MailCheck,
+            badge: pendingFactoryReturnsCount,
+          },
+        ]
+      : []),
     ...(canCreateRequest(user.role)
       ? [{ href: "/solicitacoes/nova", label: "Nova Solicitação", icon: PlusCircle }]
       : []),

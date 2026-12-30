@@ -4,7 +4,9 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  EmailDirection,
   EmailStatus,
+  FactoryReplyDisposition,
   RequestEventType,
   RequestPriority,
   RequestStatus,
@@ -13,13 +15,17 @@ import {
 import {
   ArrowLeft,
   CalendarClock,
+  CheckCircle2,
   Clock,
   Download,
+  ExternalLink,
   Loader2,
   Lock,
   Mail,
+  MailCheck,
   MessageSquare,
   Paperclip,
+  Reply,
   Send,
   Upload,
   UserCheck,
@@ -34,6 +40,7 @@ import {
 import { cn, formatBytes, formatCountdown, formatDateTimeBR } from "@/lib/utils";
 import {
   ALLOWED_TRANSITIONS,
+  DISPOSITION_LABELS,
   EVENT_TYPE_LABELS,
   PRIORITY_BADGE_VARIANT,
   PRIORITY_LABELS,
@@ -70,6 +77,10 @@ interface RequestDetailData {
   priority: RequestPriority;
   origin: string;
   dueAt: string;
+  lastFormalizedAt: string | null;
+  lastFactoryReplyAt: string | null;
+  hasUnreadFactoryReply: boolean;
+  factoryReplyCount: number;
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
@@ -86,8 +97,9 @@ interface RequestDetailData {
     originalName: string;
     mimeType: string;
     size: number;
+    externalSender: string | null;
     createdAt: string;
-    author: { id: string; name: string };
+    author: { id: string; name: string } | null;
   }[];
   events: {
     id: string;
@@ -99,7 +111,10 @@ interface RequestDetailData {
   }[];
   emailLogs: {
     id: string;
+    direction: EmailDirection;
+    fromAddress: string | null;
     to: string;
+    replyTo: string | null;
     subject: string;
     status: EmailStatus;
     createdAt: string;
@@ -175,6 +190,21 @@ export function RequestDetailView({
   const defaultTemplate =
     emailTemplates.find((t) => t.key === "FORMALIZACAO_FABRICA") ?? emailTemplates[0];
   const [formalizeOpen, setFormalizeOpen] = useState(false);
+  const [lastQuickReplyUrl, setLastQuickReplyUrl] = useState<string | null>(null);
+  const [lastReplyTo, setLastReplyTo] = useState<string | null>(null);
+
+  // Manual factory reply dialog state
+  const [factoryReplyOpen, setFactoryReplyOpen] = useState(false);
+  const [replySender, setReplySender] = useState(
+    request.factory.contactName || `Atendimento ${request.factory.name}`
+  );
+  const [replyChannel, setReplyChannel] = useState<
+    "EMAIL_EXTERNO" | "TELEFONE" | "WHATSAPP" | "PORTAL_FABRICA"
+  >("EMAIL_EXTERNO");
+  const [replyDisposition, setReplyDisposition] = useState<FactoryReplyDisposition>(
+    FactoryReplyDisposition.APROVADO
+  );
+  const [replyMessage, setReplyMessage] = useState("");
   const [selectedTemplateKey, setSelectedTemplateKey] = useState(defaultTemplate?.key ?? "");
   const [emailTo, setEmailTo] = useState(request.factory.formalizationEmail);
   const [emailSubject, setEmailSubject] = useState(
@@ -350,13 +380,70 @@ export function RequestDetailView({
           isCharge: selectedTemplateKey === "COBRANCA_FABRICA",
         }),
       });
-      const data = (await res.json()) as { error?: string };
+      const data = (await res.json()) as {
+        error?: string;
+        quickReplyUrl?: string | null;
+        replyTo?: string | null;
+      };
       if (!res.ok) {
         setFeedback({ type: "err", text: data.error || "Erro ao formalizar à fábrica." });
         return;
       }
       setFormalizeOpen(false);
+      setLastQuickReplyUrl(data.quickReplyUrl ?? null);
+      setLastReplyTo(data.replyTo ?? null);
       setFeedback({ type: "ok", text: "E-mail enviado à fábrica e registrado na linha do tempo." });
+      router.refresh();
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleManualFactoryReplySubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy("factory-reply");
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/requests/${request.id}/factory-reply`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sender: replySender.trim(),
+          channel: replyChannel,
+          disposition: replyDisposition,
+          message: replyMessage.trim(),
+        }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setFeedback({ type: "err", text: data.error || "Erro ao registrar retorno da fábrica." });
+        return;
+      }
+      setFactoryReplyOpen(false);
+      setReplyMessage("");
+      setFeedback({
+        type: "ok",
+        text: "Retorno da fábrica registrado na linha do tempo e sinalizado para conferência.",
+      });
+      router.refresh();
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function handleAckFactoryReply() {
+    setBusy("ack-reply");
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/requests/${request.id}/ack-factory-reply`, {
+        method: "POST",
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setFeedback({ type: "err", text: data.error || "Erro ao confirmar conferência." });
+        return;
+      }
+      setFeedback({ type: "ok", text: "Retorno da fábrica marcado como conferido." });
       router.refresh();
     } finally {
       setBusy(null);
@@ -531,6 +618,101 @@ export function RequestDetailView({
                 </DialogContent>
               </Dialog>
 
+              <Dialog open={factoryReplyOpen} onOpenChange={setFactoryReplyOpen}>
+                <DialogTrigger asChild>
+                  <Button variant="secondary">
+                    <Reply className="h-4 w-4" />
+                    Registrar retorno da fábrica
+                  </Button>
+                </DialogTrigger>
+                <DialogContent>
+                  <DialogHeader>
+                    <DialogTitle>Registrar retorno manual da fábrica</DialogTitle>
+                    <DialogDescription>
+                      Use quando a fábrica retornou por telefone, WhatsApp ou e-mail externo para
+                      manter o histórico centralizado e mensurar o tempo de resposta.
+                    </DialogDescription>
+                  </DialogHeader>
+                  <form onSubmit={handleManualFactoryReplySubmit} className="space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <Label htmlFor="replySender">Quem respondeu na fábrica *</Label>
+                        <Input
+                          id="replySender"
+                          value={replySender}
+                          onChange={(e) => setReplySender(e.target.value)}
+                          required
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="replyChannel">Canal do retorno</Label>
+                        <Select
+                          id="replyChannel"
+                          value={replyChannel}
+                          onChange={(e) =>
+                            setReplyChannel(
+                              e.target.value as
+                                | "EMAIL_EXTERNO"
+                                | "TELEFONE"
+                                | "WHATSAPP"
+                                | "PORTAL_FABRICA"
+                            )
+                          }
+                        >
+                          <option value="EMAIL_EXTERNO">E-mail externo</option>
+                          <option value="TELEFONE">Telefone</option>
+                          <option value="WHATSAPP">WhatsApp</option>
+                          <option value="PORTAL_FABRICA">Portal da fábrica</option>
+                        </Select>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <Label htmlFor="replyDisposition">Posição da fábrica</Label>
+                      <Select
+                        id="replyDisposition"
+                        value={replyDisposition}
+                        onChange={(e) =>
+                          setReplyDisposition(e.target.value as FactoryReplyDisposition)
+                        }
+                      >
+                        {Object.values(FactoryReplyDisposition).map((disp) => (
+                          <option key={disp} value={disp}>
+                            {DISPOSITION_LABELS[disp]}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <Label htmlFor="replyMessage">Resumo do retorno *</Label>
+                      <Textarea
+                        id="replyMessage"
+                        rows={4}
+                        placeholder="Ex.: Fábrica confirmou troca de grade e manteve o faturamento para sexta-feira."
+                        value={replyMessage}
+                        onChange={(e) => setReplyMessage(e.target.value)}
+                        required
+                      />
+                    </div>
+
+                    <DialogFooter>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => setFactoryReplyOpen(false)}
+                      >
+                        Cancelar
+                      </Button>
+                      <Button type="submit" disabled={busy === "factory-reply"}>
+                        {busy === "factory-reply" && <Loader2 className="h-4 w-4 animate-spin" />}
+                        Registrar retorno
+                      </Button>
+                    </DialogFooter>
+                  </form>
+                </DialogContent>
+              </Dialog>
+
               <Dialog open={dueDialogOpen} onOpenChange={setDueDialogOpen}>
                 <DialogTrigger asChild>
                   <Button variant="outline">
@@ -583,6 +765,66 @@ export function RequestDetailView({
           )}
         </div>
       </div>
+
+      {canOperate && request.hasUnreadFactoryReply && (
+        <div className="rounded-lg border border-teal-300 bg-teal-50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-teal-900">
+            <MailCheck className="h-5 w-5 text-teal-700 shrink-0 mt-0.5" />
+            <div>
+              <p className="text-sm font-semibold">
+                Retorno da fábrica recebido e aguardando conferência!
+              </p>
+              <p className="text-xs text-teal-800">
+                Último retorno registrado em{" "}
+                <strong>
+                  {request.lastFactoryReplyAt ? formatDateTimeBR(request.lastFactoryReplyAt) : "agora"}
+                </strong>
+                . Confira na linha do tempo abaixo e avance o status ou marque como conferido.
+              </p>
+            </div>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            className="border-teal-400 bg-white text-teal-900 hover:bg-teal-100 shrink-0"
+            disabled={busy === "ack-reply"}
+            onClick={handleAckFactoryReply}
+          >
+            {busy === "ack-reply" ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <CheckCircle2 className="h-4 w-4" />
+            )}
+            Marcar como conferido
+          </Button>
+        </div>
+      )}
+
+      {lastQuickReplyUrl && (
+        <div className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900 space-y-1.5">
+          <p className="font-semibold">
+            Monitoramento de retorno ativado para {request.protocol}
+          </p>
+          {lastReplyTo && (
+            <p className="text-xs">
+              Endereço rastreável (<code>Reply-To</code>):{" "}
+              <code className="font-mono bg-white px-1.5 py-0.5 rounded border">{lastReplyTo}</code>
+            </p>
+          )}
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span>Link Rápido da Fábrica (sem login):</span>
+            <a
+              href={lastQuickReplyUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 font-mono font-semibold text-blue-700 underline break-all"
+            >
+              {lastQuickReplyUrl}
+              <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+            </a>
+          </div>
+        </div>
+      )}
 
       {feedback && (
         <div
@@ -705,7 +947,8 @@ export function RequestDetailView({
                       <div className="min-w-0">
                         <p className="font-medium text-slate-900 truncate">{att.originalName}</p>
                         <p className="text-xs text-muted-foreground">
-                          {formatBytes(att.size)} • enviado por {att.author.name} em{" "}
+                          {formatBytes(att.size)} • enviado por{" "}
+                          {att.author?.name ?? att.externalSender ?? "Fábrica"} em{" "}
                           {formatDateTimeBR(att.createdAt)}
                         </p>
                       </div>
@@ -737,11 +980,20 @@ export function RequestDetailView({
               <ol className="relative border-l border-slate-200 ml-2 space-y-5">
                 {request.events.map((ev) => (
                   <li key={ev.id} className="ml-5">
-                    <span className="absolute -left-2 mt-1.5 h-3.5 w-3.5 rounded-full border-2 border-white bg-primary" />
+                    <span
+                      className={cn(
+                        "absolute -left-2 mt-1.5 h-3.5 w-3.5 rounded-full border-2 border-white",
+                        ev.type === RequestEventType.RETORNO_FABRICA ? "bg-teal-600" : "bg-primary"
+                      )}
+                    />
                     <div
                       className={cn(
                         "rounded-lg border p-3 space-y-1",
-                        ev.isInternal ? "border-amber-200 bg-amber-50/50" : "bg-white"
+                        ev.type === RequestEventType.RETORNO_FABRICA
+                          ? "border-teal-300 bg-teal-50/60"
+                          : ev.isInternal
+                            ? "border-amber-200 bg-amber-50/50"
+                            : "bg-white"
                       )}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -749,6 +1001,9 @@ export function RequestDetailView({
                           <span className="font-semibold text-slate-900">
                             {EVENT_TYPE_LABELS[ev.type]}
                           </span>
+                          {ev.type === RequestEventType.RETORNO_FABRICA && (
+                            <Badge variant="teal">Fábrica</Badge>
+                          )}
                           {ev.isInternal && (
                             <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">
                               <Lock className="h-3 w-3" />
@@ -757,7 +1012,9 @@ export function RequestDetailView({
                           )}
                         </div>
                         <span className="text-muted-foreground">
-                          {ev.author?.name ?? "Sistema"} • {formatDateTimeBR(ev.createdAt)}
+                          {ev.author?.name ??
+                            (ev.type === RequestEventType.RETORNO_FABRICA ? "Fábrica" : "Sistema")}{" "}
+                          • {formatDateTimeBR(ev.createdAt)}
                         </span>
                       </div>
                       {ev.comment && (
@@ -933,9 +1190,21 @@ export function RequestDetailView({
                 {request.emailLogs.map((log) => (
                   <div key={log.id} className="rounded border p-2.5 text-xs space-y-1">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold truncate">{log.to}</span>
-                      <Badge variant={log.status === "ERRO" ? "danger" : "success"}>
-                        {log.status}
+                      <span className="font-semibold truncate">
+                        {log.direction === EmailDirection.INBOUND
+                          ? `De: ${log.fromAddress ?? "Fábrica"}`
+                          : `Para: ${log.to}`}
+                      </span>
+                      <Badge
+                        variant={
+                          log.status === "ERRO"
+                            ? "danger"
+                            : log.direction === EmailDirection.INBOUND
+                              ? "teal"
+                              : "success"
+                        }
+                      >
+                        {log.direction === EmailDirection.INBOUND ? "RETORNO" : log.status}
                       </Badge>
                     </div>
                     <p className="text-slate-700 truncate">{log.subject}</p>

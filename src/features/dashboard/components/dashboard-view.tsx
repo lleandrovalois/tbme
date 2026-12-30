@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Clock,
   FolderOpen,
+  MailCheck,
   Timer,
   UserCheck,
 } from "lucide-react";
@@ -42,6 +43,8 @@ interface DashboardData {
     overdueCount: number;
     dueTodayCount: number;
     awaitingFactoryCount: number;
+    pendingFactoryRepliesCount: number;
+    unmatchedInboundCount: number;
     awaitingSellerCount: number;
     completedThisMonth: number;
     avgCompletionHours: number;
@@ -51,7 +54,25 @@ interface DashboardData {
     byFactory: { name: string; count: number }[];
     bySeller: { name: string; count: number }[];
     weekly: { week: string; abertas: number; concluidas: number }[];
+    factoryResponseMetrics: {
+      factoryId: string;
+      name: string;
+      avgResponseHours: number;
+      repliesCount: number;
+      awaitingNow: number;
+    }[];
   };
+  pendingFactoryReplies: {
+    id: string;
+    protocol: string;
+    title: string;
+    clientName: string;
+    status: RequestStatus;
+    lastFactoryReplyAt: string | null;
+    factoryName: string;
+    sellerName: string;
+    assigneeName: string;
+  }[];
   oldestOverdue: {
     id: string;
     protocol: string;
@@ -66,7 +87,7 @@ interface DashboardData {
 }
 
 export function DashboardView({ data }: { data: DashboardData }) {
-  const { kpis, charts, oldestOverdue } = data;
+  const { kpis, charts, pendingFactoryReplies, oldestOverdue } = data;
 
   const cards = [
     {
@@ -89,6 +110,14 @@ export function DashboardView({ data }: { data: DashboardData }) {
       icon: Clock,
       tone: "text-amber-700 bg-amber-50",
       href: "/solicitacoes?quickView=vencendo_hoje",
+    },
+    {
+      label: "Retornos pendentes",
+      value: kpis.pendingFactoryRepliesCount,
+      sub: kpis.unmatchedInboundCount > 0 ? `+${kpis.unmatchedInboundCount} na triagem` : undefined,
+      icon: MailCheck,
+      tone: "text-teal-800 bg-teal-50",
+      href: "/retornos",
     },
     {
       label: "Aguardando fábrica",
@@ -130,7 +159,7 @@ export function DashboardView({ data }: { data: DashboardData }) {
       </div>
 
       {/* KPI Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-3">
         {cards.map((c) => {
           const Icon = c.icon;
           return (
@@ -145,13 +174,79 @@ export function DashboardView({ data }: { data: DashboardData }) {
                       <Icon className="h-4 w-4" />
                     </span>
                   </div>
-                  <p className="text-2xl font-bold text-slate-900">{c.value}</p>
+                  <div>
+                    <p className="text-2xl font-bold text-slate-900">{c.value}</p>
+                    {"sub" in c && c.sub && (
+                      <p className="text-[11px] font-medium text-amber-700 mt-0.5">{c.sub}</p>
+                    )}
+                  </div>
                 </CardContent>
               </Card>
             </Link>
           );
         })}
       </div>
+
+      {/* Retornos de fábrica aguardando conferência */}
+      {pendingFactoryReplies.length > 0 && (
+        <Card className="border-teal-200">
+          <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-base flex items-center gap-2 text-teal-900">
+                <MailCheck className="h-4 w-4 text-teal-700" />
+                Retornos de Fábrica Aguardando Conferência ({pendingFactoryReplies.length})
+              </CardTitle>
+              <CardDescription>
+                Respostas recebidas das fábricas que precisam de ação ou repasse pelo administrativo.
+              </CardDescription>
+            </div>
+            <Link href="/retornos" className="text-xs font-semibold text-teal-800 hover:underline">
+              Abrir central de retornos →
+            </Link>
+          </CardHeader>
+          <CardContent>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Protocolo</TableHead>
+                  <TableHead>Solicitação / Cliente</TableHead>
+                  <TableHead>Fábrica</TableHead>
+                  <TableHead>Responsável</TableHead>
+                  <TableHead>Recebido em</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {pendingFactoryReplies.map((r) => (
+                  <TableRow key={r.id}>
+                    <TableCell className="whitespace-nowrap">
+                      <Link
+                        href={`/solicitacoes/${r.id}`}
+                        className="font-mono text-xs font-bold text-primary hover:underline"
+                      >
+                        {r.protocol}
+                      </Link>
+                    </TableCell>
+                    <TableCell>
+                      <Link
+                        href={`/solicitacoes/${r.id}`}
+                        className="font-medium text-slate-900 hover:text-primary block max-w-xs truncate"
+                      >
+                        {r.title}
+                      </Link>
+                      <span className="text-xs text-muted-foreground">{r.clientName}</span>
+                    </TableCell>
+                    <TableCell>{r.factoryName}</TableCell>
+                    <TableCell>{r.assigneeName}</TableCell>
+                    <TableCell className="whitespace-nowrap text-xs">
+                      {r.lastFactoryReplyAt ? formatDateTimeBR(r.lastFactoryReplyAt) : "—"}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Gráficos */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -242,6 +337,63 @@ export function DashboardView({ data }: { data: DashboardData }) {
                 />
               </LineChart>
             </ResponsiveContainer>
+          </CardContent>
+        </Card>
+        <Card className="lg:col-span-2">
+          <CardHeader>
+            <CardTitle className="text-base">
+              Tempo Médio de Retorno por Fábrica (em horas)
+            </CardTitle>
+            <CardDescription>
+              Intervalo médio entre a formalização pela TBME e o retorno recebido de cada representada.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="grid grid-cols-1 md:grid-cols-2 gap-6 items-center">
+            <div className="h-56">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={charts.factoryResponseMetrics}
+                  margin={{ top: 8, right: 12, left: -12, bottom: 0 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                  <XAxis dataKey="name" tick={{ fontSize: 12 }} />
+                  <YAxis tick={{ fontSize: 12 }} unit="h" />
+                  <Tooltip formatter={(value) => [`${value}h`, "Tempo médio"]} />
+                  <Bar
+                    dataKey="avgResponseHours"
+                    name="Tempo médio (h)"
+                    fill="#0d9488"
+                    radius={[4, 4, 0, 0]}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Fábrica</TableHead>
+                  <TableHead className="text-right">Tempo médio</TableHead>
+                  <TableHead className="text-right">Retornos</TableHead>
+                  <TableHead className="text-right">Aguardando</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {charts.factoryResponseMetrics.map((m) => (
+                  <TableRow key={m.factoryId}>
+                    <TableCell className="font-medium">{m.name}</TableCell>
+                    <TableCell className="text-right font-mono text-xs font-semibold">
+                      {m.repliesCount > 0 ? `${m.avgResponseHours}h` : "—"}
+                    </TableCell>
+                    <TableCell className="text-right text-xs">{m.repliesCount}</TableCell>
+                    <TableCell className="text-right text-xs">
+                      <Badge variant={m.awaitingNow > 0 ? "warning" : "neutral"}>
+                        {m.awaitingNow}
+                      </Badge>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
           </CardContent>
         </Card>
       </div>

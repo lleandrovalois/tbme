@@ -16,6 +16,7 @@ export interface SlaAlertsJobSummary {
   warningsSent: number;
   overdueAlertsSent: number;
   escalationsSent: number;
+  factorySilenceAlertsSent: number;
 }
 
 /**
@@ -33,32 +34,36 @@ export async function runSlaAlertsJob(now = new Date()): Promise<SlaAlertsJobSum
   });
 
   try {
-    const [warningHours, escalationHours, openRequests, admins, managers] = await Promise.all([
-      getNumericSetting("warning_hours_before_due", 4),
-      getNumericSetting("escalation_hours", 24),
-      db.request.findMany({
-        where: { status: { in: OPEN_STATUSES } },
-        include: {
-          factory: { select: { name: true } },
-          assignee: { select: { id: true, name: true, email: true, active: true } },
-        },
-      }),
-      db.user.findMany({
-        where: { role: UserRole.ADMINISTRATIVO, active: true },
-        select: { id: true, name: true, email: true },
-      }),
-      db.user.findMany({
-        where: { role: UserRole.ADMIN_GESTAO, active: true },
-        select: { id: true, name: true, email: true },
-      }),
-    ]);
+    const [warningHours, escalationHours, factorySilenceHours, openRequests, admins, managers] =
+      await Promise.all([
+        getNumericSetting("warning_hours_before_due", 4),
+        getNumericSetting("escalation_hours", 24),
+        getNumericSetting("factory_silence_hours", 24),
+        db.request.findMany({
+          where: { status: { in: OPEN_STATUSES } },
+          include: {
+            factory: { select: { name: true } },
+            assignee: { select: { id: true, name: true, email: true, active: true } },
+          },
+        }),
+        db.user.findMany({
+          where: { role: UserRole.ADMINISTRATIVO, active: true },
+          select: { id: true, name: true, email: true },
+        }),
+        db.user.findMany({
+          where: { role: UserRole.ADMIN_GESTAO, active: true },
+          select: { id: true, name: true, email: true },
+        }),
+      ]);
 
     const warningWindowMs = warningHours * 3600 * 1000;
     const escalationWindowMs = escalationHours * 3600 * 1000;
+    const factorySilenceWindowMs = factorySilenceHours * 3600 * 1000;
 
     let warningsSent = 0;
     let overdueAlertsSent = 0;
     let escalationsSent = 0;
+    let factorySilenceAlertsSent = 0;
 
     for (const req of openRequests) {
       const diffMs = req.dueAt.getTime() - now.getTime();
@@ -151,6 +156,54 @@ export async function runSlaAlertsJob(now = new Date()): Promise<SlaAlertsJobSum
           }
         }
       }
+      // 4. Silêncio da fábrica: formalizada/aguardando sem retorno além da janela configurada
+      if (
+        req.status === RequestStatus.FORMALIZADA_FABRICA ||
+        req.status === RequestStatus.AGUARDANDO_FABRICA
+      ) {
+        const referenceDate = req.lastFormalizedAt ?? req.updatedAt;
+        const waitingMs = now.getTime() - referenceDate.getTime();
+        const hasReplySinceFormalization =
+          req.lastFactoryReplyAt !== null && req.lastFactoryReplyAt >= referenceDate;
+
+        if (!hasReplySinceFormalization && waitingMs >= factorySilenceWindowMs) {
+          const refKey = referenceDate.toISOString();
+          let anySilenceSent = false;
+          for (const recipient of recipients) {
+            const res = await dispatchNotification({
+              userId: recipient.id,
+              userEmail: recipient.email,
+              requestId: req.id,
+              type: "FABRICA_SEM_RETORNO",
+              title: `Cobrar fábrica: ${req.protocol} sem retorno`,
+              message: `A fábrica ${req.factory.name} não respondeu à solicitação ${req.protocol} (${req.clientName}) há mais de ${factorySilenceHours}h (formalizada em ${formatDateTimeBR(referenceDate)}).`,
+              dedupeKey: `factory-silence:${req.id}:${refKey}:${recipient.id}`,
+              channels: ["INTERNAL", "EMAIL"],
+            });
+            if (res.created) {
+              factorySilenceAlertsSent += 1;
+              anySilenceSent = true;
+            }
+          }
+
+          if (anySilenceSent) {
+            await db.requestEvent.create({
+              data: {
+                requestId: req.id,
+                authorId: null,
+                type: RequestEventType.ALERTA_DISPARADO,
+                afterData: {
+                  kind: "FABRICA_SEM_RETORNO",
+                  factorySilenceHours,
+                  referenceDate: refKey,
+                },
+                comment: `Alerta de silêncio da fábrica disparado: sem retorno há mais de ${factorySilenceHours}h.`,
+                isInternal: true,
+              },
+            });
+          }
+        }
+      }
     }
 
     const summary: SlaAlertsJobSummary = {
@@ -158,6 +211,7 @@ export async function runSlaAlertsJob(now = new Date()): Promise<SlaAlertsJobSum
       warningsSent,
       overdueAlertsSent,
       escalationsSent,
+      factorySilenceAlertsSent,
     };
 
     await db.jobRun.update({
@@ -189,6 +243,7 @@ export interface DailySummaryResult {
     openTotal: number;
     overdueTotal: number;
     awaitingFactory: number;
+    pendingFactoryReplies: number;
     awaitingSeller: number;
     completedYesterday: number;
   };
@@ -216,38 +271,55 @@ export async function runDailySummaryJob(now = new Date()): Promise<DailySummary
     startOfToday.setHours(0, 0, 0, 0);
     const startOfYesterday = new Date(startOfToday.getTime() - 24 * 3600 * 1000);
 
-    const [openTotal, overdueTotal, awaitingFactory, awaitingSeller, completedYesterday, admins, managers] =
-      await Promise.all([
-        db.request.count({ where: { status: { in: OPEN_STATUSES } } }),
-        db.request.count({ where: { status: { in: OPEN_STATUSES }, dueAt: { lt: now } } }),
-        db.request.count({
-          where: {
-            status: {
-              in: [RequestStatus.FORMALIZADA_FABRICA, RequestStatus.AGUARDANDO_FABRICA],
-            },
+    const [
+      openTotal,
+      overdueTotal,
+      awaitingFactory,
+      pendingFactoryReplies,
+      awaitingSeller,
+      completedYesterday,
+      admins,
+      managers,
+    ] = await Promise.all([
+      db.request.count({ where: { status: { in: OPEN_STATUSES } } }),
+      db.request.count({ where: { status: { in: OPEN_STATUSES }, dueAt: { lt: now } } }),
+      db.request.count({
+        where: {
+          status: {
+            in: [RequestStatus.FORMALIZADA_FABRICA, RequestStatus.AGUARDANDO_FABRICA],
           },
-        }),
-        db.request.count({ where: { status: RequestStatus.AGUARDANDO_VENDEDOR } }),
-        db.request.count({
-          where: {
-            status: RequestStatus.CONCLUIDA,
-            completedAt: { gte: startOfYesterday, lt: startOfToday },
-          },
-        }),
-        db.user.findMany({
-          where: { role: UserRole.ADMINISTRATIVO, active: true },
-          select: { id: true, name: true, email: true },
-        }),
-        db.user.findMany({
-          where: { role: UserRole.ADMIN_GESTAO, active: true },
-          select: { id: true, name: true, email: true },
-        }),
-      ]);
+        },
+      }),
+      db.request.count({
+        where: {
+          OR: [
+            { status: RequestStatus.RETORNO_FABRICA },
+            { hasUnreadFactoryReply: true, status: { in: OPEN_STATUSES } },
+          ],
+        },
+      }),
+      db.request.count({ where: { status: RequestStatus.AGUARDANDO_VENDEDOR } }),
+      db.request.count({
+        where: {
+          status: RequestStatus.CONCLUIDA,
+          completedAt: { gte: startOfYesterday, lt: startOfToday },
+        },
+      }),
+      db.user.findMany({
+        where: { role: UserRole.ADMINISTRATIVO, active: true },
+        select: { id: true, name: true, email: true },
+      }),
+      db.user.findMany({
+        where: { role: UserRole.ADMIN_GESTAO, active: true },
+        select: { id: true, name: true, email: true },
+      }),
+    ]);
 
     const managementMetrics = {
       openTotal,
       overdueTotal,
       awaitingFactory,
+      pendingFactoryReplies,
       awaitingSeller,
       completedYesterday,
     };
@@ -292,6 +364,7 @@ export async function runDailySummaryJob(now = new Date()): Promise<DailySummary
           `- Total abertas: ${openTotal}`,
           `- Total vencidas: ${overdueTotal}`,
           `- Aguardando fábrica: ${awaitingFactory}`,
+          `- Retornos de fábrica aguardando conferência: ${pendingFactoryReplies}`,
           `- Aguardando vendedor: ${awaitingSeller}`,
         ].join("\n"),
       });
@@ -309,6 +382,7 @@ export async function runDailySummaryJob(now = new Date()): Promise<DailySummary
           `- Abertas no momento: ${openTotal}`,
           `- Vencidas (SLA estourado): ${overdueTotal}`,
           `- Aguardando fábrica: ${awaitingFactory}`,
+          `- Retornos de fábrica aguardando conferência: ${pendingFactoryReplies}`,
           `- Aguardando vendedor: ${awaitingSeller}`,
           `- Concluídas ontem: ${completedYesterday}`,
           "",
