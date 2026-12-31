@@ -254,11 +254,19 @@ export async function runImapSyncJob(now = new Date()): Promise<ImapSyncSummary>
           }
 
           const fromKnownFactory = knownFactoryEmails.has(fromInfo.address);
+          const isSelfAccount =
+            fromInfo.address === process.env.IMAP_USER!.trim().toLowerCase();
+          const mentionsTbme = /\btbme\b/i.test(subject);
 
           // E-mails com protocolo ou respondendo a thread TBME são capturados mesmo se já marcados como lidos.
-          // E-mails avulsos sem protocolo só entram na Triagem se ainda estiverem NÃO lidos (evita importar e-mails pessoais antigos).
+          // E-mails avulsos sem protocolo só entram na Triagem se NÃO lidos; e se a mesma conta for usada como
+          // caixa IMAP e fábrica (ex.: testes), exige menção a "TBME" no assunto para não importar e-mails pessoais.
           if (!hasProtocol && !matchesOurThread) {
             if (!fromKnownFactory || isAlreadySeen) {
+              summary.skippedIrrelevant += 1;
+              continue;
+            }
+            if (isSelfAccount && !mentionsTbme) {
               summary.skippedIrrelevant += 1;
               continue;
             }
