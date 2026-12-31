@@ -26,6 +26,7 @@ import {
 } from "recharts";
 import { formatCountdown, formatDateTimeBR } from "@/lib/utils";
 import { STATUS_BADGE_VARIANT, STATUS_LABELS } from "@/features/requests/state-machine";
+import { DashboardBriefingCard } from "@/features/ai/components/dashboard-briefing-card";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -157,6 +158,9 @@ export function DashboardView({ data }: { data: DashboardData }) {
           Visão contínua de pendências, prazos vencidos e gargalos por fábrica e vendedor.
         </p>
       </div>
+
+      {/* Agente Analista IA — Briefing Executivo */}
+      <DashboardBriefingCard />
 
       {/* KPI Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-3">

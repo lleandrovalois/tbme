@@ -16,6 +16,7 @@ import {
   PlusCircle,
   Settings,
   ShieldCheck,
+  Sparkles,
   Volume2,
   VolumeX,
   X,
@@ -83,7 +84,10 @@ export function AppShell({
 
   const navItems = [
     ...(canViewDashboardAndReports(user.role)
-      ? [{ href: "/dashboard", label: "Painel", icon: LayoutDashboard }]
+      ? [
+          { href: "/dashboard", label: "Painel", icon: LayoutDashboard },
+          { href: "/analista", label: "Agente Analista IA", icon: Sparkles },
+        ]
       : []),
     {
       href: "/solicitacoes",
