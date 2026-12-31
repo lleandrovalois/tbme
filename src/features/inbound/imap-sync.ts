@@ -149,15 +149,21 @@ export async function runImapSyncJob(now = new Date()): Promise<ImapSyncSummary>
     const lock = await client.getMailboxLock(mailbox);
 
     try {
-      const uids = await client.search({ seen: false, since: sinceDate }, { uid: true });
+      // Busca mensagens recentes (incluindo lidas para suportar respostas enviadas pela própria conta no Gmail)
+      const uids = await client.search({ since: sinceDate }, { uid: true });
       const targetUids = Array.isArray(uids) ? uids.slice(-40) : [];
       summary.scannedUnseen = targetUids.length;
 
       for (const uid of targetUids) {
         try {
-          const msg = await client.fetchOne(uid, { source: true, uid: true }, { uid: true });
+          const msg = await client.fetchOne(
+            uid,
+            { source: true, uid: true, flags: true },
+            { uid: true }
+          );
           if (!msg || !msg.source) continue;
 
+          const isAlreadySeen = Boolean(msg.flags && msg.flags.has("\\Seen"));
           const parsed = await simpleParser(msg.source);
 
           // 1. Anti-loop: ignora e-mails enviados pela própria Central TBME
@@ -249,9 +255,13 @@ export async function runImapSyncJob(now = new Date()): Promise<ImapSyncSummary>
 
           const fromKnownFactory = knownFactoryEmails.has(fromInfo.address);
 
-          if (!hasProtocol && !matchesOurThread && !fromKnownFactory) {
-            summary.skippedIrrelevant += 1;
-            continue;
+          // E-mails com protocolo ou respondendo a thread TBME são capturados mesmo se já marcados como lidos.
+          // E-mails avulsos sem protocolo só entram na Triagem se ainda estiverem NÃO lidos (evita importar e-mails pessoais antigos).
+          if (!hasProtocol && !matchesOurThread) {
+            if (!fromKnownFactory || isAlreadySeen) {
+              summary.skippedIrrelevant += 1;
+              continue;
+            }
           }
 
           // 4. Converte anexos válidos
