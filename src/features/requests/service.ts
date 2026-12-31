@@ -701,17 +701,26 @@ export async function addRequestComment(
 
   // Notifica contraparte se comentário não for interno
   if (!isInternal) {
-    if (user.role === UserRole.VENDEDOR && existing.assignee) {
-      await dispatchNotification({
-        userId: existing.assignee.id,
-        userEmail: existing.assignee.email,
-        requestId: existing.id,
-        type: "COMENTARIO_VENDEDOR",
-        title: `Novo comentário em ${existing.protocol}`,
-        message: `${user.name} comentou: "${comment.slice(0, 140)}"`,
-        channels: ["INTERNAL"],
-      });
-    } else if (user.role !== UserRole.VENDEDOR) {
+    if (user.role === UserRole.VENDEDOR) {
+      const recipients = existing.assignee
+        ? [existing.assignee]
+        : await db.user.findMany({
+            where: { role: UserRole.ADMINISTRATIVO, active: true },
+            select: { id: true, email: true },
+          });
+
+      for (const recipient of recipients) {
+        await dispatchNotification({
+          userId: recipient.id,
+          userEmail: recipient.email,
+          requestId: existing.id,
+          type: "COMENTARIO_VENDEDOR",
+          title: `Novo comentário em ${existing.protocol}`,
+          message: `${user.name} comentou: "${comment.slice(0, 140)}"`,
+          channels: ["INTERNAL"],
+        });
+      }
+    } else {
       await dispatchNotification({
         userId: existing.seller.id,
         userEmail: existing.seller.email,

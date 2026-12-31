@@ -139,6 +139,7 @@ export function MsnNotificationToaster({
   const knownIdsRef = useRef<Set<string>>(new Set());
   const initializedRef = useRef(false);
   const soundEnabledRef = useRef(soundEnabled);
+  const lastFocusRefreshRef = useRef<number>(0);
   const timersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   useEffect(() => {
@@ -223,21 +224,29 @@ export function MsnNotificationToaster({
         for (const item of toShow) {
           scheduleAutoDismiss(item.id, 12000);
         }
+
+        // Atualiza automaticamente os dados da página atual (fila, detalhe, retornos, dashboard)
+        router.refresh();
       }
     } catch {
       // Falha transitória de rede não deve interromper o polling
     }
-  }, [onUnreadCountChange, scheduleAutoDismiss]);
+  }, [onUnreadCountChange, router, scheduleAutoDismiss]);
 
   useEffect(() => {
     void pollNotifications();
     const interval = setInterval(() => {
       void pollNotifications();
-    }, 8000);
+    }, 5000);
 
     const onVisibility = () => {
       if (document.visibilityState === "visible") {
         void pollNotifications();
+        const now = Date.now();
+        if (now - lastFocusRefreshRef.current > 5000) {
+          lastFocusRefreshRef.current = now;
+          router.refresh();
+        }
       }
     };
     window.addEventListener("focus", onVisibility);
@@ -253,7 +262,7 @@ export function MsnNotificationToaster({
       }
       timersMap.clear();
     };
-  }, [pollNotifications]);
+  }, [pollNotifications, router]);
 
   async function handleOpenNotification(toast: ActiveToast) {
     dismissToast(toast.id);
