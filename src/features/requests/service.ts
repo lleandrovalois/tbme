@@ -340,12 +340,12 @@ export async function listRequests(user: SessionUser, query: ListRequestsQuery) 
     }
   }
 
-  const orderBy: Prisma.RequestOrderByWithRelationInput =
-    query.sortBy === "createdAt"
-      ? { createdAt: query.sortDir }
+  const orderBy: Prisma.RequestOrderByWithRelationInput[] =
+    query.sortBy === "dueAt"
+      ? [{ dueAt: query.sortDir }, { createdAt: "desc" }]
       : query.sortBy === "priority"
-        ? { priority: query.sortDir }
-        : { dueAt: query.sortDir };
+        ? [{ priority: query.sortDir }, { createdAt: "desc" }]
+        : [{ createdAt: query.sortDir }, { protocol: query.sortDir }];
 
   const skip = (query.page - 1) * query.pageSize;
 

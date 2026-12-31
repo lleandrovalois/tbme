@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { signOut } from "next-auth/react";
@@ -16,6 +16,8 @@ import {
   PlusCircle,
   Settings,
   ShieldCheck,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 import {
@@ -28,6 +30,10 @@ import {
 } from "@/lib/rbac";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import {
+  MsnNotificationToaster,
+  playMsnNotificationSound,
+} from "@/features/notifications/components/msn-notification-toaster";
 
 interface AppShellProps {
   user: SessionUser;
@@ -44,6 +50,36 @@ export function AppShell({
 }: AppShellProps) {
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(initialUnreadCount);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+
+  useEffect(() => {
+    setUnreadCount(initialUnreadCount);
+  }, [initialUnreadCount]);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("tbme_notif_sound");
+      if (saved === "off") setSoundEnabled(false);
+    } catch {
+      // ignora restrição de storage
+    }
+  }, []);
+
+  function toggleSound() {
+    setSoundEnabled((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("tbme_notif_sound", next ? "on" : "off");
+      } catch {
+        // ignora
+      }
+      if (next) {
+        playMsnNotificationSound();
+      }
+      return next;
+    });
+  }
 
   const navItems = [
     ...(canViewDashboardAndReports(user.role)
@@ -73,7 +109,7 @@ export function AppShell({
     ...(canManageSettings(user.role)
       ? [{ href: "/cadastros", label: "Cadastros & Admin", icon: Settings }]
       : []),
-    { href: "/notificacoes", label: "Notificações", icon: Bell, badge: initialUnreadCount },
+    { href: "/notificacoes", label: "Notificações", icon: Bell, badge: unreadCount },
     { href: "/perfil", label: "Minha Conta", icon: KeyRound },
   ];
 
@@ -135,9 +171,26 @@ export function AppShell({
         <div className="flex-1 overflow-y-auto py-2">{renderNav()}</div>
 
         <div className="border-t p-4 space-y-2.5 bg-slate-50/70">
-          <div className="min-w-0">
-            <p className="text-sm font-semibold text-slate-900 truncate">{user.name}</p>
-            <p className="text-xs text-muted-foreground truncate">{ROLE_LABELS[user.role]}</p>
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-slate-900 truncate">{user.name}</p>
+              <p className="text-xs text-muted-foreground truncate">{ROLE_LABELS[user.role]}</p>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={toggleSound}
+              title={
+                soundEnabled
+                  ? "Som de notificações ativado (clique para silenciar)"
+                  : "Som de notificações silenciado (clique para ativar)"
+              }
+              aria-label={soundEnabled ? "Silenciar notificações" : "Ativar som de notificações"}
+              className="shrink-0 h-8 w-8 text-slate-600"
+            >
+              {soundEnabled ? <Volume2 className="h-4 w-4 text-sky-700" /> : <VolumeX className="h-4 w-4 text-slate-400" />}
+            </Button>
           </div>
           <Button
             variant="outline"
@@ -180,9 +233,9 @@ export function AppShell({
             aria-label="Notificações"
           >
             <Bell className="h-5 w-5" />
-            {initialUnreadCount > 0 && (
+            {unreadCount > 0 && (
               <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">
-                {initialUnreadCount > 9 ? "9+" : initialUnreadCount}
+                {unreadCount > 9 ? "9+" : unreadCount}
               </span>
             )}
           </Link>
@@ -218,6 +271,12 @@ export function AppShell({
       <main className="flex-1 md:pl-64 min-w-0">
         <div className="mx-auto max-w-7xl px-4 py-5 sm:px-6 lg:px-8">{children}</div>
       </main>
+
+      {/* Janela de Notificação estilo MSN (canto inferior esquerdo + som) */}
+      <MsnNotificationToaster
+        soundEnabled={soundEnabled}
+        onUnreadCountChange={setUnreadCount}
+      />
     </div>
   );
 }

@@ -84,8 +84,8 @@ export const listRequestsQuerySchema = z.object({
       "aguardando_vendedor",
     ])
     .optional(),
-  sortBy: z.enum(["dueAt", "createdAt", "priority"]).default("dueAt"),
-  sortDir: z.enum(["asc", "desc"]).default("asc"),
+  sortBy: z.enum(["dueAt", "createdAt", "priority"]).default("createdAt"),
+  sortDir: z.enum(["asc", "desc"]).default("desc"),
 });
 
 export type ListRequestsQuery = z.infer<typeof listRequestsQuerySchema>;
