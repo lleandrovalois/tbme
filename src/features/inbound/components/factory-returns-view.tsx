@@ -11,6 +11,7 @@ import {
   Loader2,
   MailCheck,
   MailQuestion,
+  RefreshCw,
   Send,
   Trash2,
 } from "lucide-react";
@@ -75,6 +76,10 @@ interface OpenRequestOption {
 }
 
 interface FactoryReturnsViewProps {
+  imapConfigured: boolean;
+  imapMailboxUser: string | null;
+  lastImapSyncAt: string | null;
+  lastImapSyncStatus: string | null;
   pendingReplies: PendingRequestItem[];
   awaitingFactoryCount: number;
   inboundEmails: InboundItem[];
@@ -90,6 +95,10 @@ const MATCHED_BY_LABELS: Record<string, string> = {
 };
 
 export function FactoryReturnsView({
+  imapConfigured,
+  imapMailboxUser,
+  lastImapSyncAt,
+  lastImapSyncStatus,
   pendingReplies,
   awaitingFactoryCount,
   inboundEmails,
@@ -205,6 +214,43 @@ export function FactoryReturnsView({
     }
   }
 
+  async function handleImapSyncNow() {
+    setBusy("imap-sync");
+    setFeedback(null);
+    try {
+      const res = await fetch("/api/cron/sync-factory-replies", { method: "POST" });
+      const data = (await res.json()) as {
+        error?: string;
+        summary?: {
+          configured: boolean;
+          scannedUnseen: number;
+          matched: number;
+          unmatched: number;
+          skippedIrrelevant: number;
+        };
+      };
+      if (!res.ok) {
+        setFeedback({ type: "err", text: data.error || "Falha ao sincronizar caixa IMAP." });
+        return;
+      }
+      const s = data.summary;
+      if (!s?.configured) {
+        setFeedback({
+          type: "err",
+          text: "IMAP ainda não configurado nas variáveis de ambiente do servidor.",
+        });
+        return;
+      }
+      setFeedback({
+        type: "ok",
+        text: `Sincronização IMAP concluída: ${s.scannedUnseen} não lidos verificados • ${s.matched} vinculado(s) automaticamente • ${s.unmatched} na triagem.`,
+      });
+      router.refresh();
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function handleSimulateInbound(e: React.FormEvent) {
     e.preventDefault();
     setBusy("simulate");
@@ -257,14 +303,40 @@ export function FactoryReturnsView({
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-          Monitoramento de Retorno das Fábricas
-        </h1>
-        <p className="text-sm text-muted-foreground">
-          Acompanhe respostas capturadas automaticamente por e-mail ou link rápido, faça a triagem de
-          e-mails sem protocolo e evite qualquer perda de retorno para o administrativo.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+            Monitoramento de Retorno das Fábricas
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            Acompanhe respostas capturadas automaticamente por e-mail ou link rápido, faça a triagem de
+            e-mails sem protocolo e evite qualquer perda de retorno para o administrativo.
+          </p>
+        </div>
+
+        <div className="flex flex-col items-start sm:items-end gap-1 shrink-0">
+          <Button
+            type="button"
+            variant={imapConfigured ? "default" : "outline"}
+            size="sm"
+            disabled={busy === "imap-sync" || !imapConfigured}
+            onClick={handleImapSyncNow}
+          >
+            {busy === "imap-sync" ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <RefreshCw className="h-4 w-4" />
+            )}
+            {imapConfigured ? "Sincronizar e-mails (IMAP)" : "IMAP não configurado"}
+          </Button>
+          {imapConfigured && (
+            <span className="text-[11px] text-muted-foreground">
+              Caixa: <strong className="font-mono">{imapMailboxUser}</strong>
+              {lastImapSyncAt ? ` • Última leitura: ${formatDateTimeBR(lastImapSyncAt)}` : ""}
+              {lastImapSyncStatus === "FAILED" ? " (erro na última execução)" : ""}
+            </span>
+          )}
+        </div>
       </div>
 
       {/* KPIs rápidos */}

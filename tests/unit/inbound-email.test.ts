@@ -4,6 +4,7 @@ import {
   extractProtocolFromEmailFields,
   stripQuotedEmailText,
 } from "@/features/inbound/service";
+import { buildInboundReplyAddress } from "@/lib/email";
 import { canTransitionStatus } from "@/features/requests/state-machine";
 
 describe("Factory reply monitoring (unit)", () => {
@@ -53,5 +54,25 @@ describe("Factory reply monitoring (unit)", () => {
     expect(canTransitionStatus(RequestStatus.RETORNO_FABRICA, RequestStatus.AGUARDANDO_VENDEDOR)).toBe(true);
     expect(canTransitionStatus(RequestStatus.RETORNO_FABRICA, RequestStatus.RECUSADA_FABRICA)).toBe(true);
     expect(canTransitionStatus(RequestStatus.NOVA, RequestStatus.RETORNO_FABRICA)).toBe(false);
+  });
+
+  it("builds Reply-To address respecting EMAIL_REPLY_TO and plus addressing", () => {
+    const prevReplyTo = process.env.EMAIL_REPLY_TO;
+    const prevPlus = process.env.EMAIL_REPLY_TO_PLUS_ADDRESSING;
+    try {
+      process.env.EMAIL_REPLY_TO = "central.tbme@gmail.com";
+      process.env.EMAIL_REPLY_TO_PLUS_ADDRESSING = "true";
+      expect(buildInboundReplyAddress("TBME-2026-000042")).toBe(
+        "central.tbme+TBME-2026-000042@gmail.com"
+      );
+
+      process.env.EMAIL_REPLY_TO_PLUS_ADDRESSING = "false";
+      expect(buildInboundReplyAddress("TBME-2026-000042")).toBe("central.tbme@gmail.com");
+    } finally {
+      if (prevReplyTo === undefined) delete process.env.EMAIL_REPLY_TO;
+      else process.env.EMAIL_REPLY_TO = prevReplyTo;
+      if (prevPlus === undefined) delete process.env.EMAIL_REPLY_TO_PLUS_ADDRESSING;
+      else process.env.EMAIL_REPLY_TO_PLUS_ADDRESSING = prevPlus;
+    }
   });
 });

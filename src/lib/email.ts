@@ -37,13 +37,28 @@ export function getInboundEmailDomain(): string {
 
 export function buildInboundReplyAddress(protocol: string): string {
   const cleanProtocol = protocol.trim().toUpperCase();
+  const explicitReplyTo = (process.env.EMAIL_REPLY_TO || process.env.IMAP_USER || "").trim();
+  if (explicitReplyTo && explicitReplyTo.includes("@")) {
+    const usePlus = (process.env.EMAIL_REPLY_TO_PLUS_ADDRESSING || "true").toLowerCase() !== "false";
+    if (!usePlus) {
+      return explicitReplyTo;
+    }
+    const [localPart, domain] = explicitReplyTo.split("@");
+    const baseLocal = localPart!.split("+")[0]!;
+    return `${baseLocal}+${cleanProtocol}@${domain}`;
+  }
   return `respostas+${cleanProtocol}@${getInboundEmailDomain()}`;
 }
 
 export function buildOutboundMessageId(protocol: string): string {
   const slug = protocol.trim().toLowerCase().replace(/[^a-z0-9-]/g, "");
   const suffix = crypto.randomBytes(4).toString("hex");
-  return `<tbme-${slug}-${Date.now()}-${suffix}@${getInboundEmailDomain()}>`;
+  const explicitReplyTo = (process.env.EMAIL_REPLY_TO || process.env.IMAP_USER || "").trim();
+  const domain =
+    explicitReplyTo && explicitReplyTo.includes("@")
+      ? explicitReplyTo.split("@")[1]!
+      : getInboundEmailDomain();
+  return `<tbme-${slug}-${Date.now()}-${suffix}@${domain}>`;
 }
 
 class DevEmailProvider implements EmailProvider {
@@ -76,7 +91,10 @@ class SmtpEmailProvider implements EmailProvider {
         replyTo: input.replyTo || undefined,
         messageId: input.messageId || undefined,
         inReplyTo: input.inReplyTo || undefined,
-        headers: input.headers,
+        headers: {
+          "X-TBME-Outbound": "true",
+          ...(input.headers ?? {}),
+        },
         subject: input.subject,
         text: input.body,
         attachments: input.attachments?.map((a) => ({
